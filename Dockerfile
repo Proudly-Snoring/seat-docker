@@ -1,53 +1,90 @@
-FROM php:8.4-alpine AS seat-core
+# syntax=docker/dockerfile:1
 
-# Composer
-RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin \
-    --filename=composer && hash -r
+# Same base for every stage: compiled extensions must match the runtime PHP ABI.
+ARG PHP_IMAGE=php:8.4-apache-trixie
 
-# Create SeAT package with its dependencies
-COPY version /tmp/seat-version
-RUN composer create-project eveseat/seat:^5.0 --stability dev --no-scripts --no-dev --no-ansi --no-progress --ignore-platform-reqs && \
-    composer clear-cache --no-ansi && \
-    # Setup the default configuration file \
-    cd seat && \
-    php -r "file_exists('.env') || copy('.env.example', '.env');" && \
-    mv /tmp/seat-version /seat/storage/version
+# ------------------------------------------------------------------------------
+# PHP extensions - build toolchain and -dev headers stay in this stage only
+# ------------------------------------------------------------------------------
+FROM ${PHP_IMAGE} AS php-ext
 
-FROM php:8.4-apache-bookworm AS seat
-
-# OS Packages
-# - networking diagnose tools
-# - build tools
-# - compression libraries and tools
-# - databases libraries
-# - picture and drawing libraries
-# - others
 RUN export DEBIAN_FRONTEND=noninteractive \
   && apt-get update \
   && apt-get install -y --no-install-recommends \
-    iputils-ping dnsutils \ 
-    pkg-config build-essential \
-    zip unzip libzip-dev libbz2-dev \
-    mariadb-client libpq-dev redis-tools libpq5 postgresql-client \
+    $PHPIZE_DEPS \
+    libzip-dev libbz2-dev libpq-dev \
     libpng-dev libjpeg62-turbo-dev libfreetype6-dev libwebp-dev \
-    jq libgmp-dev libicu-dev nano \
-  && apt-get clean \
+    libgmp-dev libicu-dev \
   && rm -rf /var/lib/apt/lists/*
 
-# PHP Extentions
-RUN pecl install redis && \
-    docker-php-ext-configure gd \
-        --with-freetype \
-        --with-webp \
-        --with-jpeg && \
-    docker-php-ext-configure pgsql && \
-    docker-php-ext-install -j$(nproc) zip pdo pdo_mysql pdo_pgsql gd bz2 gmp intl pcntl opcache && \
-    docker-php-ext-enable redis && \
-    apt-get autoremove
+RUN pecl install redis \
+  && docker-php-ext-configure gd --with-freetype --with-webp --with-jpeg \
+  && docker-php-ext-install -j"$(nproc)" zip pdo_mysql pdo_pgsql gd bz2 gmp intl pcntl opcache \
+  && docker-php-ext-enable redis \
+  && rm -rf /tmp/pear
 
-# Composer
-RUN curl -sS https://getcomposer.org/installer | php -- --install-dir=/usr/local/bin \
-    --filename=composer && hash -r
+# ------------------------------------------------------------------------------
+# SeAT sources - built with the real extensions so platform checks apply
+# ------------------------------------------------------------------------------
+FROM php-ext AS seat-core
+
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
+ENV COMPOSER_ALLOW_SUPERUSER=1
+
+# eveseat/seat skeleton version (packagist), distinct from the distribution `version` file
+ARG SEAT_VERSION=5.0.2
+
+# SeAT 5 requires laravel/framework ^10.0, which is EOL: every 10.x release carries
+# security advisories, so Composer refuses to resolve it by default. Blocking is
+# disabled (build + project config, so runtime SEAT_PLUGINS installs keep working)
+# and the audit is printed for visibility. Only an upstream SeAT bump can fix this.
+WORKDIR /build
+COPY version /tmp/seat-version
+RUN composer config --global policy.advisories.block false \
+  && composer create-project "eveseat/seat:${SEAT_VERSION}" seat \
+    --no-scripts --no-dev --no-ansi --no-progress --no-interaction \
+  && cd seat \
+  && composer config policy.advisories.block false \
+  && (composer audit --locked --no-dev --no-ansi || true) \
+  && composer clear-cache --no-ansi \
+  && cp -n .env.example .env \
+  && mv /tmp/seat-version storage/version
+
+# ------------------------------------------------------------------------------
+# Runtime image
+# ------------------------------------------------------------------------------
+FROM ${PHP_IMAGE} AS seat
+
+# OS packages (runtime only)
+# - networking diagnose tools
+# - compression tools (composer plugin installs)
+# - database / cache clients (entrypoint readiness checks)
+# - shared libraries required by the compiled PHP extensions
+# The base image ships $PHPIZE_DEPS (gcc, make, ...) for docker-php-ext-install: not needed at runtime.
+RUN export DEBIAN_FRONTEND=noninteractive \
+  && apt-get purge -y --auto-remove $PHPIZE_DEPS \
+  && apt-get update \
+  && apt-get install -y --no-install-recommends \
+    iputils-ping dnsutils \
+    zip unzip \
+    mariadb-client postgresql-client redis-tools \
+    libzip5 libbz2-1.0 libpq5 \
+    libpng16-16t64 libjpeg62-turbo libfreetype6 libwebp7 \
+    libgmp10 libicu76 \
+    jq \
+  && rm -rf /var/lib/apt/lists/*
+
+# MariaDB >= 11.4 clients (trixie) require TLS by default, while the bundled
+# mariadb service has none: restore the pre-trixie default for every client call
+# (entrypoint readiness check, `eve:update:sde` import, ...).
+RUN printf '[client]\nskip-ssl\n' > /etc/mysql/mariadb.conf.d/90-seat-client.cnf
+
+# Compiled extensions and their ini files
+COPY --from=php-ext /usr/local/lib/php/extensions/ /usr/local/lib/php/extensions/
+COPY --from=php-ext /usr/local/etc/php/conf.d/ /usr/local/etc/php/conf.d/
+
+# Composer (still needed at runtime for SEAT_PLUGINS)
+COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 
 # User and Group
 RUN groupadd -r -g 200 seat && useradd --no-log-init -r -g seat -u 200 seat
@@ -59,12 +96,10 @@ RUN groupadd -r -g 200 seat && useradd --no-log-init -r -g seat -u 200 seat
 # Once the server has started and performed a few preliminary activities such as opening its log files, it will launch
 # several child processes which do the work of listening for and answering requests from clients. The main httpd process
 # continues to run as the root user, but the child processes run as a less privileged user.
+RUN sed -i 's/80/8080/g' /etc/apache2/sites-available/000-default.conf /etc/apache2/ports.conf \
+  && a2enmod rewrite
 
-RUN sed -i 's/80/8080/g' /etc/apache2/sites-available/000-default.conf /etc/apache2/ports.conf
-RUN a2enmod rewrite
-
-COPY --from=seat-core /seat /var/www/seat
-RUN chown -R seat:seat /var/www/seat
+COPY --from=seat-core --chown=seat:seat /build/seat /var/www/seat
 
 # Expose only the public directory to Apache
 RUN rmdir /var/www/html && \
@@ -72,8 +107,7 @@ RUN rmdir /var/www/html && \
 
 WORKDIR /var/www/seat
 
-COPY docker-entrypoint.sh /docker-entrypoint.sh
-RUN chmod +x /docker-entrypoint.sh
+COPY --chmod=755 docker-entrypoint.sh /docker-entrypoint.sh
 
 USER seat
 EXPOSE 8080

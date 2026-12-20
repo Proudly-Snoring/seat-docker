@@ -8,7 +8,9 @@
 set -e
 
 SEAT_DOCKER_INSTALL=/opt/seat-docker
-SEAT_GITHUB_BRANCH=master
+SEAT_GITHUB_REPO=Proudly-Snoring/seat-docker
+SEAT_GITHUB_BRANCH=main
+SEAT_RAW_URL=https://raw.githubusercontent.com/$SEAT_GITHUB_REPO/$SEAT_GITHUB_BRANCH
 
 echo "SeAT Docker Bootstrap"
 echo
@@ -57,11 +59,10 @@ cd $SEAT_DOCKER_INSTALL
 
 echo    # (optional) move to a new line
 echo "Grabbing docker-compose and .env file"
-curl -L https://raw.githubusercontent.com/eveseat/seat-docker/$SEAT_GITHUB_BRANCH/docker-compose.yml -o $SEAT_DOCKER_INSTALL/docker-compose.yml
-curl -L https://raw.githubusercontent.com/eveseat/seat-docker/$SEAT_GITHUB_BRANCH/docker-compose.mariadb.yml -o $SEAT_DOCKER_INSTALL/docker-compose.mariadb.yml
-curl -L https://raw.githubusercontent.com/eveseat/seat-docker/$SEAT_GITHUB_BRANCH/docker-compose.traefik.yml -o $SEAT_DOCKER_INSTALL/docker-compose.traefik.yml
-curl -L https://raw.githubusercontent.com/eveseat/seat-docker/$SEAT_GITHUB_BRANCH/docker-compose.proxy.yml -o $SEAT_DOCKER_INSTALL/docker-compose.proxy.yml
-curl -L https://raw.githubusercontent.com/eveseat/seat-docker/$SEAT_GITHUB_BRANCH/.env.example -o $SEAT_DOCKER_INSTALL/.env
+curl -fsSL $SEAT_RAW_URL/docker-compose.yml -o $SEAT_DOCKER_INSTALL/docker-compose.yml
+curl -fsSL $SEAT_RAW_URL/docker-compose.mariadb.yml -o $SEAT_DOCKER_INSTALL/docker-compose.mariadb.yml
+curl -fsSL $SEAT_RAW_URL/docker-compose.proxy.yml -o $SEAT_DOCKER_INSTALL/docker-compose.proxy.yml
+curl -fsSL $SEAT_RAW_URL/.env.example -o $SEAT_DOCKER_INSTALL/.env
 
 echo "Generating a random database password and writing it to the .env file."
 sed -i -- 's/DB_PASSWORD=i_should_be_changed/DB_PASSWORD='$(head /dev/urandom | tr -dc A-Za-z0-9 | head -c22 ; echo '')'/g' .env
@@ -86,31 +87,10 @@ while true; do
   esac
 done
 
-echo "Enabling SSL entrypoint"
-echo "Please provide a valid e-mail address for Let's Encrypt account creation (this service will handle your SSL certificates) - leave empty to not use SSL"
-read -p "e-mail: " ACME_EMAIL
-if [ -n "$ACME_EMAIL" ]; then
-  sed -i -- 's/TRAEFIK_ACME_EMAIL=you@domain.tld/TRAEFIK_ACME_EMAIL='"${ACME_EMAIL}"'/g' .env
-  sed -i -- 's/      #- "traefik.http.routers.seat-web.tls.certResolver=primary"/      - "traefik.http.routers.seat-web.tls.certResolver=primary"/g' docker-compose.yml
-else
-  echo "No e-mail address has been provided, SSL will not be available"
-  echo "SeAT will be reachable on http://${SEAT_DOMAIN} only"
-fi
-
-echo "Preparing an acme.json file for Traefik and Let's Encrypt"
-mkdir acme
-touch acme/acme.json
-chmod 600 acme/acme.json
-
 echo    # (optional) move to a new line
 echo "Setup EVE Online Application"
 echo "Please go to https://developers.eveonline.com/applications/create in order to create a new application"
-
-if [ -n "$ACME_EMAIL" ]; then
-  echo "You must use https://${SEAT_DOMAIN}/auth/eve/callback as callback"
-else
-  echo "You must use http://${SEAT_DOMAIN}/auth/eve/callback as callback"
-fi
+echo "You must use https://${SEAT_DOMAIN}/auth/eve/callback as callback"
 
 while [ -z "$CLIENT_ID" ]
 do
@@ -127,7 +107,10 @@ sed -i -- 's/EVE_CLIENT_SECRET=null/EVE_CLIENT_SECRET='"${CLIENT_SECRET}"'/g' .e
 
 echo    # (optional) move to a new line
 echo "Starting docker stack. This will download the images too. Please wait..."
-docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-compose.traefik.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-compose.proxy.yml up -d
+
+PROXY_PORT=$(grep -E '^PROXY_BACKEND_HTTP_PORT=' .env | cut -d= -f2)
 
 echo    # (optional) move to a new line
-echo "Done! The containers are now initialising. To check what is happening, run 'docker-compose logs --tail 5 -f' in ${SEAT_DOCKER_INSTALL}"
+echo "Done! The containers are now initialising. To check what is happening, run 'docker compose logs --tail 5 -f' in ${SEAT_DOCKER_INSTALL}"
+echo "SeAT listens on http://127.0.0.1:${PROXY_PORT:-8080} - point your TLS reverse proxy for https://${SEAT_DOMAIN} at it."

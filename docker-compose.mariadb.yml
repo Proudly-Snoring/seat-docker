@@ -9,6 +9,12 @@ services:
       - seat-internal
     volumes:
       - "mariadb-data:/var/lib/mysql"
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
     logging:
       driver: "json-file"
       options:
@@ -22,15 +28,18 @@ services:
 
   front:
     depends_on:
-      - mariadb
+      mariadb:
+        condition: service_healthy
 
   worker:
     depends_on:
-      - mariadb
+      mariadb:
+        condition: service_healthy
 
   scheduler:
     depends_on:
-      - mariadb
+      mariadb:
+        condition: service_healthy
 
 volumes:
     mariadb-data:

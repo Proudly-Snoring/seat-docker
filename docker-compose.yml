@@ -1,7 +1,9 @@
+x-seat-image: &seat-image ghcr.io/proudly-snoring/seat-docker:5
+
 services:
 
   front:
-    image: ghcr.io/eveseat/seat:5
+    image: *seat-image
     restart: always
     command: web
     volumes:
@@ -10,7 +12,15 @@ services:
     env_file:
       - .env
     depends_on:
-      - cache
+      cache:
+        condition: service_healthy
+    # first boot runs migrations and the SDE import: allow a long start period
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://localhost:8080/"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 15m
     networks:
       - seat-gateway
       - seat-internal
@@ -21,7 +31,7 @@ services:
         max-file: "5"
 
   worker:
-    image: ghcr.io/eveseat/seat:5
+    image: *seat-image
     restart: always
     command: worker
     volumes:
@@ -30,8 +40,11 @@ services:
     env_file:
       - .env
     depends_on:
-      - cache
-      - front
+      cache:
+        condition: service_healthy
+      # wait for migrations run by front
+      front:
+        condition: service_healthy
     networks:
       - seat-gateway
       - seat-internal
@@ -42,7 +55,7 @@ services:
         max-file: "5"
 
   scheduler:
-    image: ghcr.io/eveseat/seat:5
+    image: *seat-image
     restart: always
     command: cron
     volumes:
@@ -51,8 +64,10 @@ services:
     env_file:
       - .env
     depends_on:
-      - cache
-      - worker
+      cache:
+        condition: service_healthy
+      worker:
+        condition: service_started
     networks:
       - seat-gateway
       - seat-internal
@@ -65,6 +80,11 @@ services:
   cache:
     image: redis:7-alpine
     restart: always
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
     networks:
       - seat-internal
     logging:

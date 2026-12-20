@@ -14,8 +14,20 @@ if ! [[ "$1" =~ ^(web|worker|cron)$ ]]; then
     exit 1
 fi
 
-# Wait for MySQL
-while ! mysqladmin ping -h"$DB_HOST" -u"$DB_USERNAME" -p"$DB_PASSWORD" -P${DB_PORT:-3306} --silent; do
+# Wait for the database
+# Credentials go through the environment (not argv) to keep them out of `ps`.
+function database_ready() {
+    case "${DB_CONNECTION:-mysql}" in
+        pgsql)
+            PGPASSWORD="$DB_PASSWORD" pg_isready -q -h "$DB_HOST" -p "${DB_PORT:-5432}" -U "$DB_USERNAME" -d "$DB_DATABASE"
+            ;;
+        *)
+            MYSQL_PWD="$DB_PASSWORD" mysqladmin ping -h"$DB_HOST" -u"$DB_USERNAME" -P"${DB_PORT:-3306}" --silent
+            ;;
+    esac
+}
+
+while ! database_ready; do
     echo "Database container might not be ready yet. Sleeping..."
     sleep 3
 done
@@ -90,13 +102,15 @@ function register_dev_packages() {
     composer update
 }
 
-# cache_and_docs_generation
+# assets_config_cache
 #
-# This function will populate the route caches
-# as well as regenerate the l5 swagger docs
+# This function will publish vendor files and populate the
+# config and route caches.
 function assets_config_cache() {
 
-    # Publish assets and migrations and run them.
+    # Publish assets, configs and migrations.
+    # Needed by every service, not only web: e.g. horizon (worker)
+    # fails to boot without the published config/horizon.php.
     php artisan vendor:publish --force --all
 
     # Clear and repopulate the config cache
@@ -116,7 +130,7 @@ function update_stack() {
     echo "Dumping the autoloader"
     composer dump-autoload
 
-    # Regenerate the caches and docs
+    # Regenerate the caches and published files
     assets_config_cache
 }
 
@@ -157,9 +171,10 @@ function start_web_service() {
 
     update_stack
 
-    php artisan migrate
+    # --force: required to run non-interactively when APP_ENV=production
+    php artisan migrate --force
     php artisan eve:update:sde -n
-    php artisan db:seed --class=Seat\\Services\\Database\\Seeders\\PluginDatabaseSeeder
+    php artisan db:seed --force --class=Seat\\Services\\Database\\Seeders\\PluginDatabaseSeeder
 
     # regenerate the l5-swagger docs. Done late so as to have the correct server url set
     php artisan l5-swagger:generate

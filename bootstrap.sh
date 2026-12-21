@@ -107,7 +107,8 @@ sed -i -- 's/EVE_CLIENT_SECRET=null/EVE_CLIENT_SECRET='"${CLIENT_SECRET}"'/g' .e
 
 echo    # (optional) move to a new line
 echo "Starting docker stack. This will download the images too. Please wait..."
-docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-compose.proxy.yml up -d
+# compose files come from COMPOSE_FILE in .env
+docker compose up -d
 
 PROXY_PORT=$(grep -E '^PROXY_BACKEND_HTTP_PORT=' .env | cut -d= -f2)
 

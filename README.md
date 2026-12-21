@@ -39,7 +39,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/Proudly-Snoring/seat-docker/
 The script installs Docker if needed, then sets everything up in `/opt/seat-docker`. It generates `.env` with a random DB password and app key, asks for your domain and EVE application credentials, and starts:
 
 ```text
-docker compose -f docker-compose.yml -f docker-compose.mariadb.yml -f docker-compose.proxy.yml up -d
+docker compose up -d
 ```
 
 SeAT then listens on `http://127.0.0.1:${PROXY_BACKEND_HTTP_PORT}` (default `8080`). Point your reverse proxy for `https://<SEAT_DOMAIN>` at that address.
@@ -47,6 +47,9 @@ SeAT then listens on `http://127.0.0.1:${PROXY_BACKEND_HTTP_PORT}` (default `808
 The first start of `front` runs migrations and the SDE import, which can take several minutes. `worker` and `scheduler` wait until `front` is healthy.
 
 ## Compose files
+
+`COMPOSE_FILE` in `.env` lists the files to load, so plain `docker compose` commands work from `/opt/seat-docker` (or the local folder where the files are located).
+Default: all three below.
 
 | File                         | Purpose                                                                                                |
 | ---------------------------- | ------------------------------------------------------------------------------------------------------ |

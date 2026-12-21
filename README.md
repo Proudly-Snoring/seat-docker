@@ -14,7 +14,15 @@ Please report SeAT application issues to the main [SeAT repository](https://gith
 - Traefik is not shipped. SeAT is exposed on the host loopback, and you terminate TLS with your own reverse proxy.
 - Compose healthchecks are defined, and services start in dependency order (`cache`/`mariadb` → `front` → `worker` → `scheduler`).
 - `.env.example` defaults to `APP_ENV=production`.
-- The MariaDB client in the image does not use TLS (`skip-ssl`), as with the bookworm-based image. Trixie's client would otherwise require TLS, which the bundled `mariadb` service doesn't offer.
+- The bundled `mariadb` service runs MariaDB 11.8 (instead of 10.11). Trixie's MariaDB client requires TLS by default, and 11.8 provides it without configuration.
+
+## Upgrading from MariaDB 10.11
+
+The `mariadb` service sets `MARIADB_AUTO_UPGRADE=1`: on the first start with an existing 10.11 volume, it backs up the system tables and runs `mariadb-upgrade`. The upgrade is one-way, so dump your database before pulling the new compose files:
+
+```text
+docker compose exec mariadb sh -c 'mariadb-dump -u"$MYSQL_USER" -p"$MYSQL_PASSWORD" "$MYSQL_DATABASE"' | gzip > seat_backup.sql.gz
+```
 
 ## Known limitations
 
@@ -64,5 +72,7 @@ For plugin development, mount your sources under `packages/` and declare them in
 
 ```text
 docker build -t seat:local .
-docker build --build-arg SEAT_VERSION=5.0.2 -t seat:local .
+docker build --build-arg SEAT_VERSION=5.0.2 --build-arg SEAT_DOCKER_VERSION=5.0.111 -t seat:local .
 ```
+
+`SEAT_DOCKER_VERSION` is the image version shown in the SeAT footer (default `dev`). CI sets it from the git tag.

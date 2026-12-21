@@ -15,14 +15,20 @@ if ! [[ "$1" =~ ^(web|worker|cron)$ ]]; then
 fi
 
 # Wait for the database
-# Credentials go through the environment (not argv) to keep them out of `ps`.
+# Credentials never go through argv, to keep them out of `ps`.
 function database_ready() {
     case "${DB_CONNECTION:-mysql}" in
         pgsql)
             PGPASSWORD="$DB_PASSWORD" pg_isready -q -h "$DB_HOST" -p "${DB_PORT:-5432}" -U "$DB_USERNAME" -d "$DB_DATABASE"
             ;;
         *)
-            MYSQL_PWD="$DB_PASSWORD" mysqladmin ping -h"$DB_HOST" -u"$DB_USERNAME" -P"${DB_PORT:-3306}" --silent
+            # Option file, not MYSQL_PWD: the client treats an env password as a
+            # passwordless login and then skips TLS server certificate verification.
+            # Quoted value with \ and " escaped, so any password character is kept.
+            local password=${DB_PASSWORD//\\/\\\\}
+            password=${password//\"/\\\"}
+            mysqladmin --defaults-extra-file=<(printf '[client]\npassword="%s"\n' "$password") \
+                ping -h"$DB_HOST" -u"$DB_USERNAME" -P"${DB_PORT:-3306}" --silent
             ;;
     esac
 }

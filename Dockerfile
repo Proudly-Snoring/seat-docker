@@ -31,7 +31,7 @@ FROM php-ext AS seat-core
 COPY --from=composer:2 /usr/bin/composer /usr/bin/composer
 ENV COMPOSER_ALLOW_SUPERUSER=1
 
-# eveseat/seat skeleton version (packagist), distinct from the distribution `version` file
+# eveseat/seat skeleton version (packagist), distinct from the image version (SEAT_DOCKER_VERSION)
 ARG SEAT_VERSION=5.0.2
 
 # SeAT 5 requires laravel/framework ^10.0, which is EOL: every 10.x release carries
@@ -39,7 +39,6 @@ ARG SEAT_VERSION=5.0.2
 # disabled (build + project config, so runtime SEAT_PLUGINS installs keep working)
 # and the audit is printed for visibility. Only an upstream SeAT bump can fix this.
 WORKDIR /build
-COPY version /tmp/seat-version
 RUN composer config --global policy.advisories.block false \
   && composer create-project "eveseat/seat:${SEAT_VERSION}" seat \
     --no-scripts --no-dev --no-ansi --no-progress --no-interaction \
@@ -47,8 +46,7 @@ RUN composer config --global policy.advisories.block false \
   && composer config policy.advisories.block false \
   && (composer audit --locked --no-dev --no-ansi || true) \
   && composer clear-cache --no-ansi \
-  && cp -n .env.example .env \
-  && mv /tmp/seat-version storage/version
+  && cp -n .env.example .env
 
 # ------------------------------------------------------------------------------
 # Runtime image
@@ -74,11 +72,6 @@ RUN export DEBIAN_FRONTEND=noninteractive \
     jq \
   && rm -rf /var/lib/apt/lists/*
 
-# MariaDB >= 11.4 clients (trixie) require TLS by default, while the bundled
-# mariadb service has none: restore the pre-trixie default for every client call
-# (entrypoint readiness check, `eve:update:sde` import, ...).
-RUN printf '[client]\nskip-ssl\n' > /etc/mysql/mariadb.conf.d/90-seat-client.cnf
-
 # Compiled extensions and their ini files
 COPY --from=php-ext /usr/local/lib/php/extensions/ /usr/local/lib/php/extensions/
 COPY --from=php-ext /usr/local/etc/php/conf.d/ /usr/local/etc/php/conf.d/
@@ -100,6 +93,12 @@ RUN sed -i 's/80/8080/g' /etc/apache2/sites-available/000-default.conf /etc/apac
   && a2enmod rewrite
 
 COPY --from=seat-core --chown=seat:seat /build/seat /var/www/seat
+
+# Image version shown in the SeAT footer ("Docker version"). CI sets it from the
+# git ref (5.x.y on release tags, branch name otherwise). Declared late so a new
+# tag doesn't invalidate the composer layer cache.
+ARG SEAT_DOCKER_VERSION=dev
+RUN printf '%s\n' "$SEAT_DOCKER_VERSION" > /var/www/seat/storage/version
 
 # Expose only the public directory to Apache
 RUN rmdir /var/www/html && \
